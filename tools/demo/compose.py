@@ -23,7 +23,7 @@ PHONE_W = round(PHONE_H * 390 / 844)
 X0 = (W - PHONE_W) // 2          # captions and footer align with the phone's left edge
 Y0 = 268
 LIME, WHITE, MUTE, RULE = (152, 255, 69), (255, 255, 255), (157, 157, 157), (44, 44, 44)
-APP = os.environ.get("DEMO_ORIGIN", "https://timer.example").split("://", 1)[-1].rstrip("/")
+APP = os.environ.get("DEMO_ORIGIN", "https://timer.marshall.nexus").split("://", 1)[-1].rstrip("/")
 REPO = "github.com/marshallsfolly/workout-timer"
 END_SECONDS = 4.0
 

@@ -23,7 +23,7 @@ from playwright.sync_api import sync_playwright
 ROOT = pathlib.Path(__file__).resolve().parents[2] / "public"
 WORK = pathlib.Path(sys.argv[1])
 SHOTS = WORK / "shots"
-ORIGIN = os.environ.get("DEMO_ORIGIN", "https://timer.example").rstrip("/")
+ORIGIN = os.environ.get("DEMO_ORIGIN", "https://timer.marshall.nexus").rstrip("/")
 FPS = 30
 DT = 1000 / FPS
 VIEW = {"width": 390, "height": 844}

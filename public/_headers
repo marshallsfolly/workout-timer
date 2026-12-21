@@ -20,6 +20,8 @@
   Cache-Control: public, max-age=86400
 /vendor/*
   Cache-Control: public, max-age=86400
+/og.png
+  Cache-Control: public, max-age=86400
 /icon-192.png
   Cache-Control: public, max-age=86400
 /icon-512.png
