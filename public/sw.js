@@ -1,4 +1,4 @@
-const CACHE = "timer-v22";
+const CACHE = "timer-v23";
 const SHELL = ["/", "/index.html", "/app.css", "/app.js", "/engine.js", "/listen.js", "/voices.js", "/fonts/geist-mono.woff2", "/vendor/qrcode.js", "/vendor/jsQR.js", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png"];
 
 self.addEventListener("install", (event) => {

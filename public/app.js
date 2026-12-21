@@ -1814,6 +1814,7 @@ function resumeRun() {
 
 function loop() {
   syncMic();
+  maybeUpdate();
   if (!state.run) return;
   const onRun = state.route.name === "run";
   const flipped = catchUp();
@@ -2370,6 +2371,58 @@ function keepAliveOutputs() {
   }
 }
 
+/* ---------- Updates ----------
+   A home-screen app mostly resumes from memory instead of reloading, so it would keep old
+   code for days. It checks for a new version when it comes to the front and every half
+   hour, and reloads itself at the next safe moment: just reopened and not yet touched, or
+   idle on the workout list. Never during a workout, while typing, scanning, or with an undo
+   still on offer. Every deploy that changes the page bumps a ?v= on its CSS or scripts, so
+   comparing those URLs with the live index.html is the version check. */
+
+const update = { ready: false, bootSig: "", checkedAt: 0, visibleAt: 0, touched: false, lastTouch: 0 };
+const UPDATED_KEY = "timer.updated";
+
+function assetSig(doc) {
+  return [...doc.querySelectorAll('link[rel="stylesheet"][href], script[src]')]
+    .map((el) => el.getAttribute("href") || el.getAttribute("src"))
+    .filter((url) => /\?v=/.test(url))
+    .join("|");
+}
+
+async function checkUpdate() {
+  const now = Date.now();
+  if (update.ready || now - update.checkedAt < 20000 || navigator.onLine === false) return;
+  update.checkedAt = now;
+  try {
+    if (navigator.serviceWorker) {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg) reg.update().catch(() => {});
+    }
+    const res = await fetch("/", { cache: "no-store" });
+    if (!res.ok) return;
+    const sig = assetSig(new DOMParser().parseFromString(await res.text(), "text/html"));
+    if (sig && /app\.js/.test(sig) && sig !== update.bootSig) update.ready = true;
+  } catch (err) { /* offline or a bad response: the next check tries again */ }
+}
+
+function safeToReload() {
+  if (state.run || state.route.name === "run" || state.route.name === "done") return false;
+  if (state.scanning || scanStream || swipe || reorder || state.confirm) return false;
+  if (state.toast && state.toast.undo) return false;
+  const el = document.activeElement;
+  return !(el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA"));
+}
+
+function maybeUpdate() {
+  if (!update.ready || !safeToReload()) return;
+  const now = Date.now();
+  const reopened = !update.touched && now - update.visibleAt < 4000;
+  const idle = state.route.name === "list" && now - update.lastTouch > 2000;
+  if (!reopened && !idle) return;
+  try { sessionStorage.setItem(UPDATED_KEY, "1"); } catch (err) { /* private mode */ }
+  location.reload();
+}
+
 function onKey(event) {
   if (event.target && (event.target.tagName === "INPUT" || event.target.tagName === "TEXTAREA")) return;
   if (state.route.name !== "run" || !state.run) return;
@@ -2379,6 +2432,7 @@ function onKey(event) {
 }
 
 function boot() {
+  update.bootSig = assetSig(document);
   load();
   if (!history.state) history.replaceState({ depth: 0 }, "", location.href);
   document.getElementById("app").addEventListener("click", swallowSwipeClick, true);
@@ -2425,6 +2479,11 @@ function boot() {
   });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) deafen();
+    else {
+      update.visibleAt = Date.now();
+      update.touched = false;
+      checkUpdate();
+    }
     if (document.hidden || !state.run) return;
     holdAwake(false);
     if (window.speechSynthesis && speechSynthesis.paused) {
@@ -2432,6 +2491,8 @@ function boot() {
     }
   });
   window.addEventListener("pointerdown", () => {
+    update.touched = true;
+    update.lastTouch = Date.now();
     setPlaybackSession();
     ensureAudio();
     if (window.speechSynthesis) speechSynthesis.getVoices();
@@ -2452,6 +2513,17 @@ function boot() {
   }
   prefetchVoice();
   tickTimer = setInterval(loop, 100);
+  setInterval(checkUpdate, 30 * 60 * 1000);
+  setTimeout(checkUpdate, 10000);
+  let updated = false;
+  try {
+    updated = sessionStorage.getItem(UPDATED_KEY) === "1";
+    sessionStorage.removeItem(UPDATED_KEY);
+  } catch (err) { /* private mode */ }
+  if (updated) {
+    toast("Updated to the latest version");
+    render();
+  }
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
   }
