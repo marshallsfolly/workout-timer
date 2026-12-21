@@ -1,0 +1,541 @@
+/* Timer: Swiss mono.
+   One family (Geist Mono), square corners, 1px rules, flush-left grid on a 4px unit.
+   Color only where it means something: interval kind, the start action, the run screen. */
+
+@font-face {
+  font-family: "Geist Mono";
+  src: url("/fonts/geist-mono.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --bg: #000;
+  --fg: #fff;
+  --ink: #000;
+  --raise: #141414;  /* pressed rows */
+  --rule: #2c2c2c;   /* hairlines between rows */
+  --edge: #6b6b6b;   /* control outlines, 3.9:1 on black */
+  --mute: #9d9d9d;   /* secondary text, 7.6:1 on black */
+  --lime: #98ff45;
+  --red: #f13729;
+
+  --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, "Roboto Mono", monospace;
+  --pad: 16px;
+  --tap: 56px;
+  /* The device's safe areas, read once. */
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-l: env(safe-area-inset-left, 0px);
+  --edge-l: max(var(--pad), var(--safe-l));
+  --edge-r: max(var(--pad), var(--safe-r));
+  color-scheme: dark;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--fg); }
+body {
+  font: 500 16px/1.25 var(--mono);
+  -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  touch-action: manipulation;
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+}
+button, input, textarea { font: inherit; color: inherit; letter-spacing: inherit; border-radius: 0; }
+button { cursor: pointer; border: 0; background: none; padding: 0; text-align: left; }
+:focus-visible { outline: 2px solid currentColor; outline-offset: -4px; }
+input:focus-visible, textarea:focus-visible { outline: none; }
+
+/* The app shell owns the top safe area: it starts below the status bar and every screen fills it,
+   so no screen adds its own offset. Sides and bottom are handled by whatever touches those edges. */
+#app {
+  position: relative;
+  display: flex; flex-direction: column;
+  min-height: 100vh; min-height: 100dvh;
+  padding-top: var(--safe-t);
+}
+body.running #app { height: 100vh; height: 100dvh; overflow: hidden; }
+body.desk #app { width: min(440px, 100%); margin: 0 auto; border-inline: 1px solid var(--rule); }
+body.running #app { width: 100%; border: 0; }
+/* Opaque backing for the status bar, in case the system ever lets the page run under it. */
+body::before {
+  content: ""; position: fixed; z-index: 40; top: 0; left: 0; right: 0;
+  height: var(--safe-t); background: var(--bg); pointer-events: none;
+}
+body.flash::after {
+  content: ""; position: fixed; inset: 0; z-index: 50;
+  background: #fff; opacity: 0.9; pointer-events: none;
+}
+
+/* Icons: one set, 2px square-cap strokes; transport shapes are solid. */
+.i { width: 24px; height: 24px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: square; stroke-linejoin: miter; }
+.i .f { fill: currentColor; stroke: none; }
+
+/* ---------- Screen frame ---------- */
+
+.screen {
+  flex: 1 0 auto;
+  display: flex; flex-direction: column;
+  padding: 0 var(--edge-r) calc(48px + var(--safe-b)) var(--edge-l);
+}
+.screen.docked { padding-bottom: 0; }
+
+.bar {
+  display: flex; align-items: center; justify-content: space-between;
+  min-height: var(--tap);
+  margin: 0 calc(-1 * var(--pad));
+}
+.back, .link {
+  display: inline-flex; align-items: center; gap: 8px;
+  min-height: var(--tap); padding: 0 var(--pad);
+  font-size: 14px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase;
+}
+.back { max-width: 100%; }
+.back span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.back:active, .link:active { color: var(--mute); }
+
+.head {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 16px;
+  padding: 16px 0 12px;
+  border-bottom: 2px solid var(--fg);
+}
+.head h1 {
+  margin: 0; min-width: 0;
+  font-size: 32px; font-weight: 700; line-height: 1.05; letter-spacing: -0.02em;
+  text-transform: uppercase; overflow-wrap: anywhere;
+}
+/* Big tap box, but its negative bottom margin keeps the heading on the rule. */
+.head .link { flex: none; margin: 0 calc(-1 * var(--pad)) -12px 0; min-height: 48px; }
+.screen.home .head { padding-top: 32px; }
+
+/* ---------- Type roles ---------- */
+
+.lab {
+  display: block;
+  font-size: 13px; font-weight: 500; line-height: 1.2; letter-spacing: 0.08em;
+  text-transform: uppercase; color: var(--mute);
+}
+.nm {
+  display: block;
+  font-size: 18px; font-weight: 600; line-height: 1.2; letter-spacing: 0.01em;
+  text-transform: uppercase; overflow-wrap: anywhere;
+}
+.sub {
+  display: block;
+  font-size: 14px; font-weight: 400; line-height: 1.4; color: var(--mute);
+}
+.val {
+  flex: none;
+  font-size: 24px; font-weight: 700; letter-spacing: -0.02em; white-space: nowrap;
+}
+.val.off { font-size: 15px; font-weight: 600; letter-spacing: 0.08em; color: var(--mute); }
+.note { margin: 16px 0 0; max-width: 60ch; font-size: 14px; font-weight: 400; line-height: 1.5; color: var(--mute); }
+.empty { margin: 0; padding: 32px 0; font-size: 16px; line-height: 1.5; color: var(--mute); }
+
+/* ---------- Sections and rows ---------- */
+
+.sec {
+  display: flex; align-items: flex-end; justify-content: space-between; gap: 12px;
+  margin-top: 32px; padding-bottom: 8px;
+  border-bottom: 1px solid var(--edge);
+}
+.sec .lab { color: var(--fg); }
+.sec .sub { text-align: right; }
+
+.list { margin: 0; padding: 0; list-style: none; }
+.tx { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.row {
+  display: flex; align-items: center; gap: 12px;
+  width: 100%; min-height: 64px; padding: 12px 0;
+  border-bottom: 1px solid var(--rule);
+}
+button.row:active, .wk-main:active, .add:active {
+  background: var(--raise);
+  box-shadow: calc(-1 * var(--pad)) 0 0 var(--raise), var(--pad) 0 0 var(--raise);
+}
+.row .tx { flex: 1; }
+.row .chev { width: 16px; height: 16px; color: var(--mute); }
+.row.kv { justify-content: space-between; }
+.row.kv .nm { min-width: 0; text-align: right; }
+/* Interval kind marker. 12px square + 8px = the same 20px lead as the + icons, so names align. */
+.kind { flex: none; width: 12px; height: 12px; margin-right: 8px; background: var(--c); }
+.kind.none { background: none; }
+
+.add {
+  display: flex; align-items: center; gap: 12px;
+  width: 100%; min-height: var(--tap);
+  font-size: 15px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase;
+  border-bottom: 1px solid var(--rule);
+}
+.add .i { width: 20px; height: 20px; }
+.add.quiet { color: var(--mute); }
+
+/* ---------- Buttons and cells ---------- */
+
+.btn {
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+  min-height: var(--tap); padding: 0 16px;
+  border: 1px solid var(--edge);
+  font-size: 15px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+  text-align: center;
+}
+.btn:active { background: var(--raise); }
+.btn.primary { background: var(--lime); border-color: var(--lime); color: var(--ink); }
+.btn.primary:active { filter: brightness(0.85); }
+.btn.danger { color: var(--red); border-color: var(--red); }
+.btn.solid-danger { background: var(--red); border-color: var(--red); color: #fff; }
+.btn.tall { min-height: 64px; font-size: 16px; }
+.btn.wide { width: 100%; margin-top: 16px; }
+.btn .i { width: 20px; height: 20px; }
+.btn:disabled { color: #4d4d4d; border-color: var(--rule); cursor: default; }
+.btns { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; margin-top: 32px; }
+.btns .btn { padding: 0 8px; font-size: 14px; }
+.btn.gap { margin-top: 32px; }
+.stack-btns { display: grid; gap: 8px; margin-top: 24px; }
+
+/* A ruled grid of equal cells: steppers, presets, segmented choices. */
+.cells {
+  display: grid; grid-template-columns: repeat(var(--cols, 3), 1fr);
+  gap: 1px; margin-top: 12px;
+  background: var(--edge); border: 1px solid var(--edge);
+}
+.cells > button {
+  display: grid; place-items: center;
+  min-height: var(--tap); padding: 0 4px;
+  background: var(--bg);
+  font-size: 16px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase;
+  text-align: center;
+}
+.cells > button:active { background: var(--raise); }
+.cells > button.on { background: var(--c, var(--fg)); color: var(--ink); }
+.cells > button.danger { color: var(--red); }
+.cells > button:disabled { color: #4d4d4d; cursor: default; }
+.cells.big > button { min-height: 72px; font-size: 20px; font-weight: 700; }
+.cells.nocase > button { text-transform: none; }
+.field { margin-top: 32px; }
+.field.tight { margin-top: 16px; }
+.field .note { margin-top: 8px; }
+
+/* ON / OFF state cell, used by every toggle row. */
+.state {
+  flex: none; display: grid; place-items: center;
+  min-width: 64px; height: 36px; padding: 0 8px;
+  border: 1px solid var(--edge);
+  font-size: 14px; font-weight: 700; letter-spacing: 0.08em; color: var(--mute);
+}
+.state.on { background: var(--lime); border-color: var(--lime); color: var(--ink); }
+
+/* ---------- Home: workout list ---------- */
+
+.resume {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  width: 100%; min-height: 80px; margin-top: 16px; padding: 12px 16px;
+  background: var(--c); color: var(--k);
+}
+.resume .lab { color: inherit; opacity: 0.75; }
+.resume .go-t { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 700; letter-spacing: 0.08em; }
+.resume:active { filter: brightness(0.9); }
+
+/* Rows run edge to edge so a swipe can travel the full width; the rule stays inset on the grid. */
+.wk {
+  --act: 112px;
+  position: relative; overflow: hidden;
+  margin: 0 calc(-1 * var(--edge-r)) 0 calc(-1 * var(--edge-l));
+  touch-action: pan-y; user-select: none; -webkit-user-select: none;
+}
+.wk::after {
+  content: ""; position: absolute; z-index: 2; left: var(--edge-l); right: var(--edge-r); bottom: 0;
+  height: 1px; background: var(--rule); pointer-events: none;
+}
+.wk-row {
+  position: relative; z-index: 1;
+  display: flex; align-items: center; gap: 16px;
+  padding: 0 var(--edge-r) 0 var(--edge-l);
+  background: var(--bg);
+}
+/* Under each row: EDIT on the left (uncovered by swiping right), DELETE on the right (swiping left).
+   The whole layer takes the action's color, so pulling past the button still reads as that action. */
+/* Sits inside the table: its sides line up with the row dividers, and it ends 1px short of the
+   row's bottom so the divider shows beneath the buttons, not across them. */
+.wk-under { position: absolute; z-index: 0; inset: 0 var(--edge-r) 1px var(--edge-l); }
+.wk-under button {
+  position: absolute; top: 0; bottom: 0; width: var(--act);
+  display: grid; place-items: center; visibility: hidden;
+  font-size: 15px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+}
+.u-edit { left: 0; background: var(--fg); color: var(--ink); }
+.u-del { right: 0; background: var(--red); color: #fff; }
+.wk.to-edit .wk-under { background: var(--fg); }
+.wk.to-del .wk-under { background: var(--red); }
+.wk.to-edit .u-edit, .wk.to-del .u-del { visibility: visible; }
+.wk.open-edit .wk-row { transform: translateX(calc(var(--act) + var(--edge-l))); }
+.wk.open-del .wk-row { transform: translateX(calc(-1 * (var(--act) + var(--edge-r)))); }
+.wk-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; min-height: 96px; padding: 16px 0; }
+.wk-main .tx { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.wk-main .nm { font-size: 20px; }
+.go {
+  flex: none; display: grid; place-items: center;
+  width: 64px; height: 64px;
+  background: var(--c); color: var(--k);
+}
+.go .i { width: 28px; height: 28px; }
+.go:active { filter: brightness(0.85); }
+/* New and Import under the list: two big ruled cells, icon over label. */
+.home-acts { margin-top: 24px; }
+.home-acts > button {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+  min-height: 88px; font-size: 14px; letter-spacing: 0.08em;
+}
+
+/* ---------- Workout editor ---------- */
+
+.title {
+  display: flex; align-items: flex-end; gap: 12px;
+  padding: 16px 0 12px; border-bottom: 2px solid var(--fg);
+}
+.title input {
+  flex: 1; min-width: 0; padding: 0; background: none; border: 0;
+  font-size: 32px; font-weight: 700; line-height: 1.1; letter-spacing: -0.02em;
+  text-transform: uppercase;
+}
+.title input::placeholder { color: var(--edge); }
+.title input:focus + .rename { color: var(--lime); }
+.rename { flex: none; display: grid; place-items: center; width: 48px; height: 48px; color: var(--mute); }
+.rename:active { color: var(--fg); }
+.swatch {
+  flex: none; width: 48px; height: 48px; display: grid; place-items: center;
+  background: var(--c); color: var(--k);
+}
+.swatch .i { width: 20px; height: 20px; }
+.palette { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 12px; }
+.palette button { height: 48px; display: grid; place-items: center; background: var(--c); color: var(--k); }
+.palette button.on { outline: 2px solid var(--fg); outline-offset: 2px; }
+
+/* An interval row in the editor: tap the row to edit it, drag the handle to reorder it. */
+.iv { position: relative; display: flex; align-items: stretch; background: var(--bg); border-bottom: 1px solid var(--rule); }
+.iv > .row { flex: 1; min-width: 0; border-bottom: 0; }
+.iv > .row:active { box-shadow: calc(-1 * var(--pad)) 0 0 var(--raise); }
+.grip {
+  flex: none; display: grid; place-items: center;
+  width: calc(56px + var(--edge-r)); margin-right: calc(-1 * var(--edge-r)); padding-right: var(--edge-r);
+  color: var(--mute); cursor: grab;
+  touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+}
+.grip:active { color: var(--fg); }
+.iv.lifting { z-index: 3; background: var(--raise); box-shadow: 0 0 0 1px var(--edge); }
+.iv.lifting .grip { color: var(--fg); }
+body.reordering { cursor: grabbing; user-select: none; -webkit-user-select: none; }
+
+.round-head { display: flex; align-items: center; gap: 4px; margin-top: 32px; border-bottom: 1px solid var(--edge); }
+.round-head .lab { flex: 1; color: var(--fg); }
+.reps {
+  display: flex; align-items: baseline; gap: 8px;
+  min-height: var(--tap); padding: 0 12px;
+  font-size: 24px; font-weight: 700;
+}
+.reps small { font-size: 13px; font-weight: 500; letter-spacing: 0.08em; color: var(--mute); }
+.reps:active, .more:active { color: var(--mute); }
+.more { display: grid; place-items: center; width: 48px; height: var(--tap); margin-right: -12px; }
+.round-tools { --cols: 4; margin: 0 0 8px; border-top: 0; }
+.round-tools > button { min-height: 48px; font-size: 14px; }
+
+.dock {
+  position: sticky; bottom: 0; z-index: 3;
+  display: flex; align-items: center; gap: 16px;
+  margin: auto calc(-1 * var(--pad)) 0;
+  padding: 12px var(--edge-r) calc(12px + var(--safe-b)) var(--edge-l);
+  background: var(--bg); border-top: 2px solid var(--fg);
+}
+.dock-gap { height: 32px; }
+.dock .tot { flex: 1; min-width: 0; }
+.dock .tot b { display: block; font-size: 28px; font-weight: 700; letter-spacing: -0.02em; }
+.dock .tot .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dock .btn { flex: 1; min-height: 64px; }
+.dock .saved {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px;
+  font-size: 13px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--mute);
+}
+.dock .saved .i { width: 20px; height: 20px; color: var(--lime); }
+
+/* ---------- Time and count editors ---------- */
+
+.count-in { display: flex; align-items: baseline; gap: 4px; }
+.count-in input {
+  width: 2.4ch; min-width: 0; padding: 0 0 4px; background: none; border: 0; border-bottom: 2px solid var(--edge);
+  font: inherit; letter-spacing: inherit; color: inherit;
+}
+.count-in input:focus { border-bottom-color: var(--lime); }
+.big {
+  padding: 32px 0 16px;
+  color: var(--c, var(--fg));
+  font-size: 96px; font-weight: 700; line-height: 0.9; letter-spacing: -0.04em;
+}
+
+/* ---------- Share / import ---------- */
+
+.code {
+  display: block; width: 100%; min-height: 128px; margin-top: 16px; padding: 12px;
+  background: var(--bg); border: 1px solid var(--edge);
+  font-size: 14px; font-weight: 400; line-height: 1.5; letter-spacing: 0;
+  word-break: break-all; resize: vertical;
+}
+.code:focus { border-color: var(--fg); }
+.code.short { min-height: 0; resize: none; font-size: 15px; }
+
+/* QR codes: the share code is drawn white-backed (scanners want dark on light); the camera view
+   is a square with a guide frame. */
+.qr { align-self: center; width: min(100%, 320px); aspect-ratio: 1; margin-top: 24px; background: var(--raise); }
+.qr svg { display: block; width: 100%; height: 100%; }
+.scan { position: relative; width: 100%; aspect-ratio: 1; margin-top: 24px; overflow: hidden; background: var(--raise); }
+.scan video { display: block; width: 100%; height: 100%; object-fit: cover; }
+.scan-frame { position: absolute; inset: 18%; border: 2px solid var(--lime); pointer-events: none; }
+label.btn { position: relative; cursor: pointer; }
+.vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; opacity: 0; }
+
+/* ---------- Finish screen ---------- */
+
+.done-h {
+  margin: 0; padding: 64px 0 12px;
+  color: var(--c, var(--fg));
+  font-size: 48px; font-weight: 800; line-height: 1; letter-spacing: -0.03em;
+  text-transform: uppercase;
+  border-bottom: 2px solid var(--fg);
+}
+
+/* ---------- Toast and confirm ---------- */
+
+.toast {
+  position: fixed; z-index: 8;
+  left: 16px; right: 16px; bottom: calc(112px + var(--safe-b));
+  max-width: 408px; margin: 0 auto;
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  min-height: var(--tap); padding-left: 16px;
+  background: var(--fg); color: var(--ink);
+  font-size: 15px; font-weight: 600;
+}
+.toast button {
+  min-height: var(--tap); padding: 0 16px;
+  font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+  text-decoration: underline; text-underline-offset: 4px;
+}
+body.running .toast { bottom: calc(176px + var(--safe-b)); }
+
+.confirm {
+  position: fixed; inset: 0; z-index: 9;
+  display: flex; align-items: flex-end; justify-content: center;
+  background: rgba(0, 0, 0, 0.8);
+}
+.confirm .box {
+  width: min(440px, 100%);
+  padding: 24px var(--pad) calc(16px + var(--safe-b));
+  background: var(--bg); border-top: 2px solid var(--fg);
+}
+.confirm p { margin: 0 0 16px; font-size: 24px; font-weight: 700; line-height: 1.2; text-transform: uppercase; overflow-wrap: anywhere; }
+.confirm .btn { width: 100%; min-height: 64px; margin-top: 8px; }
+
+/* ---------- Run screen ---------- */
+
+.run {
+  flex: 1; min-height: 0;
+  display: flex; flex-direction: column;
+  background: var(--bg); overflow: hidden;
+}
+.run-head {
+  display: flex; align-items: center; gap: 4px;
+  min-height: 56px;
+  padding: 0 max(4px, var(--safe-r)) 0 max(4px, var(--safe-l));
+  border-bottom: 1px solid var(--rule);
+}
+.run-head .nm { flex: 1; min-width: 0; font-size: 14px; letter-spacing: 0.08em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.run-head .el { font-size: 16px; font-weight: 600; padding: 0 4px; }
+.ib { flex: none; display: grid; place-items: center; width: 48px; height: 48px; }
+.ib:active { color: var(--mute); }
+.awake i { width: 10px; height: 10px; background: #474747; }
+.awake.on i { background: var(--lime); }
+
+.stage {
+  flex: 1; min-height: 0;
+  display: flex; flex-direction: column;
+  padding: 16px var(--edge-r) 0 var(--edge-l);
+  background: var(--c); color: var(--k);
+}
+.stage-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.stage-name {
+  margin: 0;
+  font-size: clamp(28px, 9vw, 48px); font-weight: 800; line-height: 1; letter-spacing: -0.02em;
+  text-transform: uppercase; overflow-wrap: anywhere;
+}
+.tag {
+  flex: none; padding: 6px 10px; border: 2px solid currentColor;
+  font-size: 14px; font-weight: 700; letter-spacing: 0.12em;
+}
+.clock-box { flex: 1; min-height: 0; display: flex; align-items: center; container-type: size; }
+#clock {
+  --n: 4;
+  display: block; white-space: nowrap;
+  font-weight: 800; line-height: 0.75; letter-spacing: -0.04em;
+  font-size: 24vw;
+  font-size: min(calc(100cqw / (var(--n) * 0.56 + 0.12)), 130cqh);
+  margin-left: -0.03em;
+}
+.run.paused #clock { opacity: 0.55; }
+.counts { display: flex; gap: 40px; padding: 8px 0 16px; min-height: 24px; }
+.counts .lab, .next .lab { color: inherit; opacity: 0.75; }
+.counts b { display: block; margin-top: 4px; font-size: 32px; font-weight: 800; line-height: 1; letter-spacing: -0.02em; }
+.prog { position: relative; height: 8px; margin: 0 calc(-1 * var(--edge-r)) 0 calc(-1 * var(--edge-l)); }
+.prog::before { content: ""; position: absolute; inset: 0; background: currentColor; opacity: 0.22; }
+.prog i { position: absolute; inset: 0; background: currentColor; transform-origin: left center; transform: scaleX(0); }
+
+.next {
+  display: flex; align-items: center; gap: 12px;
+  min-height: 72px; padding: 8px var(--edge-r) 8px var(--edge-l);
+  background: var(--c); color: var(--k);
+}
+.next .tx { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.next .nm { font-size: 24px; font-weight: 800; letter-spacing: -0.01em; }
+
+.end {
+  display: flex; align-items: center; justify-content: center;
+  width: 100%; min-height: var(--tap);
+  border-top: 1px solid var(--rule);
+  color: var(--red); font-size: 15px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+}
+.end:active { background: var(--raise); }
+.ctrl {
+  display: grid; grid-template-columns: 1fr 1.5fr 1fr; gap: 1px;
+  padding-bottom: var(--safe-b);
+  background: var(--bg); border-top: 1px solid var(--rule);
+}
+.ctrl button { display: grid; place-items: center; min-height: 88px; background: var(--bg); }
+.ctrl button + button { box-shadow: -1px 0 0 var(--rule); }
+.ctrl button:active { background: var(--raise); }
+.ctrl .pp { background: var(--lime); color: var(--ink); box-shadow: none; }
+.ctrl .pp:active { filter: brightness(0.85); background: var(--lime); }
+.ctrl .i { width: 32px; height: 32px; }
+
+/* Landscape: the clock takes the stage, everything else lives in a side column. */
+.run.land { flex-direction: row; }
+.run.land .stage { padding: 16px 24px 0 var(--edge-l); }
+.run.land .prog { margin: 0 -24px 0 calc(-1 * var(--edge-l)); }
+.run.land .side {
+  flex: none; width: clamp(260px, 36vw, 400px);
+  display: flex; flex-direction: column;
+  padding-right: var(--safe-r);
+  border-left: 1px solid var(--rule);
+}
+.run.land .run-head { padding: 0 4px; }
+.run.land .next { flex: 1; flex-direction: column; align-items: stretch; justify-content: center; padding: 16px; }
+.run.land .next .val { font-size: 28px; }
+.run.land .ctrl { padding-bottom: var(--safe-b); }
+.run.land .ctrl button { min-height: 80px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .btn, .cells > button, .state, button.row, .add { transition: background-color 120ms ease-out, color 120ms ease-out; }
+  .prog i { transition: transform 100ms linear; }
+  .wk:not(.dragging) .wk-row { transition: transform 240ms cubic-bezier(0.16, 1, 0.3, 1); }
+  body.reordering .iv:not(.lifting) { transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1); }
+}

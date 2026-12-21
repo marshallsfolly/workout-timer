@@ -1,0 +1,4 @@
+.wrangler/
+result
+node_modules/
+.direnv/

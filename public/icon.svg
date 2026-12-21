@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" fill="#98FF45"/>
+  <rect width="512" height="168" fill="#101010"/>
+  <g fill="none" stroke="#2a2a2a" stroke-width="22" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M-20 84 L48 30 L116 84 L48 138 Z" transform="translate(0 0)"/>
+    <path d="M70 30 L138 84 L70 138"/>
+    <path d="M150 30 L218 84 L150 138"/>
+    <path d="M230 30 L298 84 L230 138"/>
+    <path d="M310 30 L378 84 L310 138"/>
+    <path d="M390 30 L458 84 L390 138"/>
+    <path d="M470 30 L538 84 L470 138"/>
+  </g>
+  <text x="256" y="118" text-anchor="middle" font-family="Arial Black, Arial, sans-serif" font-size="78" fill="#FAFF39">TIMER</text>
+  <text x="256" y="390" text-anchor="middle" font-family="Arial Black, Arial, sans-serif" font-size="132" fill="#111111">00:30</text>
+</svg>

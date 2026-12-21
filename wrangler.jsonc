@@ -1,0 +1,9 @@
+{
+  "name": "timer",
+  "compatibility_date": "2026-12-20",
+  "observability": { "enabled": true },
+  "workers_dev": true,
+  "assets": {
+    "directory": "./public"
+  }
+}

@@ -1,0 +1,28 @@
+/
+  Cache-Control: no-store
+/index.html
+  Cache-Control: no-store
+/app.js
+  Cache-Control: no-store
+/app.css
+  Cache-Control: no-store
+/engine.js
+  Cache-Control: no-store
+/sw.js
+  Cache-Control: no-store
+/voices.js
+  Cache-Control: no-store
+/voices/*
+  Cache-Control: public, max-age=86400
+/sfx/*
+  Cache-Control: public, max-age=86400
+/fonts/*
+  Cache-Control: public, max-age=86400
+/vendor/*
+  Cache-Control: public, max-age=86400
+/icon-192.png
+  Cache-Control: public, max-age=86400
+/icon-512.png
+  Cache-Control: public, max-age=86400
+/stay.mp4
+  Cache-Control: public, max-age=86400
