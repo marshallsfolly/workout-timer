@@ -3,3 +3,5 @@ result
 node_modules/
 .direnv/
 /demo/
+__pycache__/
+*.pyc
