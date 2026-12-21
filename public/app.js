@@ -60,7 +60,7 @@ let landMode = false;
 const mic = {
   stream: null, track: null, source: null, analyser: null, detector: null, spec: null, wave: null,
   opening: false, denied: false, listening: false, timer: 0, token: 0,
-  quietSince: 0, waitSince: 0, retryAt: 0,
+  quietSince: 0, busySince: 0, retryAt: 0,
 };
 
 function load() {
@@ -1873,6 +1873,17 @@ function appAudioBusy() {
     || !!(window.speechSynthesis && speechSynthesis.speaking);
 }
 
+// Like appAudioBusy, but a clip stuck "playing" for 8 s (a stalled load) stops holding the mic.
+function coachTalking() {
+  if (!appAudioBusy()) {
+    mic.busySince = 0;
+    return false;
+  }
+  const now = Date.now();
+  if (!mic.busySince) mic.busySince = now;
+  return now - mic.busySince < 8000;
+}
+
 // Runs every tick: keeps the stream open for a voice workout on the run screen, and listens
 // only while a set waits for GO and the coach is quiet.
 function syncMic() {
@@ -1891,10 +1902,9 @@ function syncMic() {
   }
   if (mic.listening) return;
   const now = Date.now();
-  if (!mic.waitSince) mic.waitSince = now;
-  if (appAudioBusy()) mic.quietSince = 0;
+  if (coachTalking()) mic.quietSince = 0;
   else if (!mic.quietSince) mic.quietSince = now;
-  if ((mic.quietSince && now - mic.quietSince >= 300) || now - mic.waitSince > 6000) listen();
+  if (mic.quietSince && now - mic.quietSince >= 300) listen();
 }
 
 async function openMic() {
@@ -1966,7 +1976,6 @@ function deafen() {
   mic.listening = false;
   mic.detector = null;
   mic.quietSince = 0;
-  mic.waitSince = 0;
   if (mic.track) mic.track.enabled = false;
   const bar = document.getElementById("prog");
   if (bar && state.run && state.run.ready) bar.style.transform = "scaleX(0)";
@@ -1987,6 +1996,12 @@ function closeMic() {
 
 function micTick() {
   if (!mic.listening || !mic.analyser || !mic.detector) return;
+  // The timer started talking mid-listen (text-to-speech can start late): stop, and listen
+  // again from scratch once it has been quiet a moment, so the timer never hears itself.
+  if (coachTalking()) {
+    deafen();
+    return;
+  }
   if (!audioCtx || audioCtx.state !== "running") {
     ensureAudio();
     return;
