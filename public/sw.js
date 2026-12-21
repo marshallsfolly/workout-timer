@@ -1,5 +1,5 @@
-const CACHE = "timer-v19";
-const SHELL = ["/", "/index.html", "/app.css", "/app.js", "/engine.js", "/voices.js", "/fonts/geist-mono.woff2", "/vendor/qrcode.js", "/vendor/jsQR.js", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png"];
+const CACHE = "timer-v20";
+const SHELL = ["/", "/index.html", "/app.css", "/app.js", "/engine.js", "/listen.js", "/voices.js", "/fonts/geist-mono.woff2", "/vendor/qrcode.js", "/vendor/jsQR.js", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));

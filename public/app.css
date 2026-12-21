@@ -483,6 +483,8 @@ body.running .toast { bottom: calc(176px + var(--safe-b)); }
   margin-left: -0.03em;
 }
 .run.paused #clock { opacity: 0.55; }
+.stage.ready { cursor: pointer; }
+.stage.ready:active { filter: brightness(0.92); }
 .counts { display: flex; gap: 40px; padding: 8px 0 16px; min-height: 24px; }
 .counts .lab, .next .lab { color: inherit; opacity: 0.75; }
 .counts b { display: block; margin-top: 4px; font-size: 32px; font-weight: 800; line-height: 1; letter-spacing: -0.02em; }

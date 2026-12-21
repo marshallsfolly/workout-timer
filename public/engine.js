@@ -126,6 +126,8 @@
             push({
               kind: iv.kind,
               name: iv.name || (iv.kind === "rest" ? "Rest" : "Work"),
+              // With voice start on, every work interval waits for the lifter to say GO.
+              ...(w.voiceStart && iv.kind !== "rest" ? { go: true } : {}),
               seconds: iv.seconds,
               sound: iv.sound || "beep",
               roundIndex: ri,
@@ -269,7 +271,7 @@
        u8      version (2)
        u8      color: position in PALETTE, or 255 followed by three RGB bytes
        u8      flags: bit 0 skip final rest; bits 1-2, 3-4, 5-6 prepare, cooldown and
-               between-cycles sounds (positions in SOUNDS)
+               between-cycles sounds (positions in SOUNDS); bit 7 start sets by voice
        text    workout name
        varint  prepare, cooldown, rest between cycles (seconds); cycles
        varint  round count, then per round: repeats, interval count, then per interval:
@@ -306,7 +308,8 @@
     out.push((w.skipFinalRest ? 1 : 0)
       | (sound(w.prepareSound, "bell") << 1)
       | (sound(w.cooldownSound, "bell") << 3)
-      | (sound(w.betweenSound, "beep") << 5));
+      | (sound(w.betweenSound, "beep") << 5)
+      | (w.voiceStart ? 128 : 0));
     text(String(w.name).slice(0, 40));
     varint(clampSeconds(w.prepare));
     varint(clampSeconds(w.cooldown));
@@ -359,6 +362,7 @@
     const data = {
       v: 1, c: color, s: f & 1,
       ps: SOUNDS[(f >> 1) & 3], cs: SOUNDS[(f >> 3) & 3], bs: SOUNDS[(f >> 5) & 3],
+      vs: (f >> 7) & 1,
     };
     data.n = text();
     data.p = varint();
@@ -411,6 +415,7 @@
     if (SOUNDS.includes(data.ps)) w.prepareSound = data.ps;
     if (SOUNDS.includes(data.cs)) w.cooldownSound = data.cs;
     if (SOUNDS.includes(data.bs)) w.betweenSound = data.bs;
+    if (data.vs === 1) w.voiceStart = true;
     return w;
   }
 

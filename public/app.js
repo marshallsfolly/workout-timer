@@ -54,6 +54,15 @@ let lastSpoken = null;
 let lastSave = 0;
 let landMode = false;
 
+// One mic stream lives for the whole workout: in a home-screen app iOS asks for permission
+// again whenever the address changes or the mic has sat closed for a while. So it opens once,
+// on the run screen, and its track is switched on only while a set waits for GO.
+const mic = {
+  stream: null, track: null, source: null, analyser: null, detector: null, spec: null, wave: null,
+  opening: false, denied: false, listening: false, timer: 0, token: 0,
+  quietSince: 0, waitSince: 0, retryAt: 0,
+};
+
 function load() {
   state.workouts = readJSON(WORK_KEY, null);
   if (state.workouts == null) {
@@ -369,6 +378,11 @@ function viewEdit() {
       <span class="tx"><span class="nm">No rest after last</span><span class="sub">Skip the rest at the end of each round</span></span>
       ${stateCell(w.skipFinalRest)}
     </button>
+    <button class="row" data-act="voice-start" aria-pressed="${!!w.voiceStart}">
+      <span class="kind none"></span>
+      <span class="tx"><span class="nm">Start sets by voice</span><span class="sub">Work waits until you shout GO</span></span>
+      ${stateCell(w.voiceStart)}
+    </button>
     <div class="btns">
       <button class="btn" data-act="duplicate" data-id="${w.id}">Duplicate</button>
       <button class="btn" data-act="share" data-id="${w.id}">Share</button>
@@ -519,7 +533,8 @@ function viewRun() {
   if (!phase) return viewDone();
   const after = run.phases[run.index + 1];
   const land = window.innerWidth > window.innerHeight;
-  const clock = E.fmtClock(phase.seconds);
+  const ready = !!run.ready;
+  const clock = ready ? readyClock(phase) : E.fmtClock(phase.seconds);
   const counts = [];
   if ((phase.kind === "work" || phase.kind === "rest") && phase.reps > 1) counts.push(["Round", phase.rep + "/" + phase.reps]);
   if (phase.cycles > 1) counts.push(["Cycle", phase.cycle + "/" + phase.cycles]);
@@ -529,8 +544,12 @@ function viewRun() {
       <span class="el" id="elapsed"></span>
       <button class="ib" data-act="mute" aria-label="${run.muted ? "Unmute" : "Mute"}" aria-pressed="${!!run.muted}">${icon(run.muted ? "mute" : "sound")}</button>
     </header>`;
-  const stage = `<section class="stage" style="${paint(tone(phase.color))}">
-      <div class="stage-top"><h2 class="stage-name">${esc(phase.name)}</h2>${run.paused ? '<span class="tag">PAUSED</span>' : ""}</div>
+  // A set waiting for GO: the whole field is a start button too, and the bar shows the mic level.
+  const tag = ready
+    ? `<span class="tag">${mic.denied ? "TAP TO START" : esc(E.fmtClock(phase.seconds))}</span>`
+    : run.paused ? '<span class="tag">PAUSED</span>' : "";
+  const stage = `<section class="stage${ready ? " ready" : ""}" style="${paint(tone(phase.color))}"${ready ? ` data-act="go" aria-label="Start ${esc(phase.name)}"` : ""}>
+      <div class="stage-top"><h2 class="stage-name">${esc(phase.name)}</h2>${tag}</div>
       <div class="clock-box"><span id="clock" style="--n:${clock.length}">${esc(clock)}</span></div>
       <div class="counts">${counts.map(([label, value]) => `<div><span class="lab">${label}</span><b>${value}</b></div>`).join("")}</div>
       <div class="prog"><i id="prog"></i></div>
@@ -542,7 +561,9 @@ function viewRun() {
   const controls = `${run.paused ? '<button class="end" data-act="stop">End workout</button>' : ""}
     <div class="ctrl">
       <button data-act="prev" aria-label="Previous interval">${icon("prev")}</button>
-      <button class="pp" id="pause" data-act="pause" aria-label="${run.paused ? "Resume" : "Pause"}">${icon(run.paused ? "play" : "pause")}</button>
+      ${ready
+        ? `<button class="pp" id="pause" data-act="go" aria-label="Start ${esc(phase.name)}">${icon("play")}</button>`
+        : `<button class="pp" id="pause" data-act="pause" aria-label="${run.paused ? "Resume" : "Pause"}">${icon(run.paused ? "play" : "pause")}</button>`}
       <button data-act="next" aria-label="Next interval">${icon("next")}</button>
     </div>`;
   const paused = run.paused ? " paused" : "";
@@ -958,6 +979,7 @@ function onClick(event) {
   if (act === "round-dup") return dupRound(+t.dataset.r);
   if (act === "round-del") return delRound(+t.dataset.r);
   if (act === "skip") return toggleSkip();
+  if (act === "voice-start") return toggleVoiceStart();
   if (act === "bump") return bumpSeconds(+t.dataset.d);
   if (act === "set-sec") return bumpSeconds(0, +t.dataset.n);
   if (act === "kind") return setKind(t.dataset.kind);
@@ -979,6 +1001,7 @@ function onClick(event) {
     return;
   }
   if (act === "pause") return togglePause();
+  if (act === "go") return goSet();
   if (act === "mute") return toggleMute();
   if (act === "prev") return skip(-1);
   if (act === "next") return skip(1);
@@ -1188,6 +1211,14 @@ function toggleSkip() {
   const w = findWorkout(state.route.id);
   if (!w) return;
   w.skipFinalRest = !w.skipFinalRest;
+  touch(w);
+  render();
+}
+
+function toggleVoiceStart() {
+  const w = findWorkout(state.route.id);
+  if (!w) return;
+  w.voiceStart = !w.voiceStart;
   touch(w);
   render();
 }
@@ -1553,6 +1584,8 @@ function startWorkout(id) {
     phases,
     index: 0,
     paused: false,
+    ready: !!phases[0].go,
+    voice: phases.some((p) => p.go),
     muted: false,
     endsAt: Date.now() + phases[0].seconds * 1000,
     remaining: phases[0].seconds,
@@ -1560,9 +1593,13 @@ function startWorkout(id) {
     lastSec: null,
     halfwaySaid: false,
   };
+  mic.denied = false;
+  mic.retryAt = 0;
   saveRun();
   cuePhase();
   push({ name: "run", id });
+  // Ask for the mic now, on the run screen, while the phone is still in hand.
+  syncMic();
 }
 
 function currentPhase() {
@@ -1573,7 +1610,7 @@ function remainingSec() {
   const run = state.run;
   const phase = currentPhase();
   if (!run || !phase) return 0;
-  if (run.paused) return run.remaining;
+  if (run.paused || run.ready) return run.remaining;
   return Math.max(0, (run.endsAt - Date.now()) / 1000);
 }
 
@@ -1589,7 +1626,7 @@ function elapsedSec() {
 
 function catchUp() {
   const run = state.run;
-  if (!run || run.paused) return false;
+  if (!run || run.paused || run.ready) return false;
   let flipped = false;
   let guard = 0;
   while (run.index < run.phases.length && run.endsAt <= Date.now() && guard < 500) {
@@ -1598,9 +1635,15 @@ function catchUp() {
     flipped = true;
     const phase = run.phases[run.index];
     if (!phase) break;
-    run.endsAt += phase.seconds * 1000;
     run.halfwaySaid = false;
     run.lastSec = null;
+    if (phase.go) {
+      // A set that starts by voice holds here until it hears GO.
+      run.ready = true;
+      run.remaining = phase.seconds;
+      break;
+    }
+    run.endsAt += phase.seconds * 1000;
   }
   if (run.index >= run.phases.length) {
     finishRun("done");
@@ -1628,6 +1671,7 @@ function finishRun(status) {
   state.lastResult = entry;
   state.run = null;
   saveRun();
+  closeMic();
   releaseHold();
   if (status === "done" && !run.muted) {
     if (state.settings.sound) toneSound("bell");
@@ -1640,17 +1684,22 @@ function finishRun(status) {
   }
 }
 
+function flashScreen() {
+  document.body.classList.add("flash");
+  setTimeout(() => document.body.classList.remove("flash"), 140);
+}
+
 function cuePhase() {
   const phase = currentPhase();
   const run = state.run;
+  deafen(); // the mic never listens while the coach talks
   if (!phase || !run || run.muted) return;
   const s = state.settings;
-  if (s.flash) {
-    document.body.classList.add("flash");
-    setTimeout(() => document.body.classList.remove("flash"), 140);
-  }
+  if (s.flash) flashScreen();
   if (s.vibrate && navigator.vibrate) navigator.vibrate(60);
-  if (s.sound && phase.sound !== "off" && phase.sound !== "voice") toneSound(phase.sound || "beep");
+  // A set waiting for GO keeps its beep for the moment it starts, unless no voice names it.
+  const beep = s.sound && phase.sound !== "off" && phase.sound !== "voice" && !(run.ready && s.voice);
+  if (beep) toneSound(phase.sound || "beep");
   if (s.voice) speakParts(announcementParts(run, phase));
   if (s.notify && document.hidden) notifyPhase(phase);
 }
@@ -1658,7 +1707,7 @@ function cuePhase() {
 function secondCues() {
   const run = state.run;
   const phase = currentPhase();
-  if (!run || !phase || run.paused || run.muted) return;
+  if (!run || !phase || run.paused || run.ready || run.muted) return;
   const rem = Math.ceil(remainingSec() - 1e-6);
   if (rem === run.lastSec) return;
   const prev = run.lastSec;
@@ -1679,6 +1728,7 @@ function secondCues() {
 function togglePause() {
   const run = state.run;
   if (!run) return;
+  if (run.ready) return goSet();
   if (run.paused) {
     run.paused = false;
     run.endsAt = Date.now() + run.remaining * 1000;
@@ -1714,6 +1764,7 @@ function skip(dir) {
   }
   const phase = currentPhase();
   run.paused = false;
+  run.ready = !!phase.go;
   run.remaining = phase.seconds;
   run.endsAt = Date.now() + phase.seconds * 1000;
   run.lastSec = null;
@@ -1732,7 +1783,8 @@ function paintClock() {
   const elapsed = document.getElementById("elapsed");
   if (!clock || !state.run) return;
   const rem = remainingSec();
-  const text = E.fmtClock(rem);
+  const ready = state.run.ready && currentPhase();
+  const text = ready ? readyClock(currentPhase()) : E.fmtClock(rem);
   if (clock.textContent !== text) {
     clock.textContent = text;
     // The CSS sizes the clock to fill its box by character count.
@@ -1741,7 +1793,7 @@ function paintClock() {
   if (elapsed) elapsed.textContent = E.fmtElapsed(elapsedSec());
   const phase = currentPhase();
   const prog = document.getElementById("prog");
-  if (prog && phase && phase.seconds > 0) {
+  if (prog && phase && phase.seconds > 0 && !ready) {
     const done = Math.min(1, Math.max(0, 1 - rem / phase.seconds));
     prog.style.transform = "scaleX(" + done.toFixed(4) + ")";
   }
@@ -1761,6 +1813,7 @@ function resumeRun() {
 }
 
 function loop() {
+  syncMic();
   if (!state.run) return;
   const onRun = state.route.name === "run";
   const flipped = catchUp();
@@ -1777,10 +1830,184 @@ function loop() {
   }
 }
 
-function setPlaybackSession() {
+/* ---------- Voice start: a set that waits for GO ---------- */
+
+function readyClock(phase) {
+  return mic.denied ? E.fmtClock(phase.seconds) : "SAY GO";
+}
+
+function goSet() {
+  const run = state.run;
+  const phase = currentPhase();
+  if (!run || !run.ready || !phase) return;
+  deafen();
+  run.ready = false;
+  run.paused = false;
+  run.remaining = phase.seconds;
+  run.endsAt = Date.now() + phase.seconds * 1000;
+  run.lastSec = null;
+  run.halfwaySaid = false;
+  saveRun();
+  if (!run.muted) {
+    const s = state.settings;
+    if (s.flash) flashScreen();
+    if (s.vibrate && navigator.vibrate) navigator.vibrate(60);
+    if (s.sound) toneSound(phase.sound === "bell" ? "bell" : "beep");
+  }
+  render();
+}
+
+function runHasVoice(run) {
+  if (!run) return false;
+  if (run.voice == null) run.voice = run.phases.some((p) => p.go);
+  return run.voice;
+}
+
+function playing(el) {
+  return !!(el && !el.paused && !el.ended);
+}
+
+// Whether the timer is making sound; the mic waits for quiet so it never hears the coach.
+function appAudioBusy() {
+  return voiceQueue.length > 0 || playing(voiceAudio) || playing(sfxAudio) || playing(htmlAudio)
+    || !!(window.speechSynthesis && speechSynthesis.speaking);
+}
+
+// Runs every tick: keeps the stream open for a voice workout on the run screen, and listens
+// only while a set waits for GO and the coach is quiet.
+function syncMic() {
+  const run = state.run;
+  if (!runHasVoice(run) || state.route.name !== "run" || mic.denied) {
+    if (mic.stream || mic.opening) closeMic();
+    return;
+  }
+  if (!mic.stream) {
+    if (!mic.opening && !document.hidden && Date.now() >= mic.retryAt) openMic();
+    return;
+  }
+  if (!run.ready || run.paused || document.hidden) {
+    if (mic.listening) deafen();
+    return;
+  }
+  if (mic.listening) return;
+  const now = Date.now();
+  if (!mic.waitSince) mic.waitSince = now;
+  if (appAudioBusy()) mic.quietSince = 0;
+  else if (!mic.quietSince) mic.quietSince = now;
+  if ((mic.quietSince && now - mic.quietSince >= 300) || now - mic.waitSince > 6000) listen();
+}
+
+async function openMic() {
+  const media = navigator.mediaDevices;
+  if (!media || !media.getUserMedia) return micFailed(null);
+  const token = ++mic.token;
+  mic.opening = true;
+  setAudioSession("auto");
+  let stream;
   try {
-    if (navigator.audioSession) navigator.audioSession.type = "playback";
+    stream = await media.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false },
+      video: false,
+    });
+  } catch (err) {
+    if (token === mic.token) micFailed(null);
+    return;
+  }
+  if (token !== mic.token) {
+    stream.getTracks().forEach((t) => t.stop());
+    return;
+  }
+  mic.opening = false;
+  ensureAudio();
+  const track = stream.getAudioTracks()[0];
+  if (!audioCtx || !track) return micFailed(stream);
+  try {
+    mic.source = audioCtx.createMediaStreamSource(stream);
+    mic.analyser = audioCtx.createAnalyser();
+    mic.analyser.fftSize = 2048;
+    mic.analyser.smoothingTimeConstant = 0;
+    mic.source.connect(mic.analyser);
+  } catch (err) {
+    return micFailed(stream);
+  }
+  mic.stream = stream;
+  mic.track = track;
+  mic.spec = new Float32Array(mic.analyser.frequencyBinCount);
+  mic.wave = new Float32Array(mic.analyser.fftSize);
+  track.enabled = false;
+  // iOS can end the stream (a call, the app sent to the background); open it again later.
+  track.addEventListener("ended", () => {
+    if (mic.track !== track) return;
+    closeMic();
+    mic.retryAt = Date.now() + 3000;
+  });
+}
+
+// No mic (refused, missing, or busy): this workout starts its sets with a tap.
+function micFailed(stream) {
+  if (stream) stream.getTracks().forEach((t) => t.stop());
+  closeMic();
+  mic.denied = true;
+  if (state.route.name === "run") render();
+}
+
+function listen() {
+  if (!mic.track || !mic.analyser || !window.GoListener) return;
+  mic.track.enabled = true;
+  mic.listening = true;
+  mic.detector = window.GoListener.create(audioCtx.sampleRate, mic.analyser.fftSize);
+  clearInterval(mic.timer);
+  mic.timer = setInterval(micTick, 30);
+}
+
+function deafen() {
+  clearInterval(mic.timer);
+  mic.timer = 0;
+  mic.listening = false;
+  mic.detector = null;
+  mic.quietSince = 0;
+  mic.waitSince = 0;
+  if (mic.track) mic.track.enabled = false;
+  const bar = document.getElementById("prog");
+  if (bar && state.run && state.run.ready) bar.style.transform = "scaleX(0)";
+}
+
+function closeMic() {
+  const had = !!mic.stream || mic.opening;
+  mic.token++;
+  mic.opening = false;
+  deafen();
+  if (mic.source) {
+    try { mic.source.disconnect(); } catch (err) { /* already gone */ }
+  }
+  if (mic.stream) mic.stream.getTracks().forEach((t) => t.stop());
+  mic.stream = mic.track = mic.source = mic.analyser = null;
+  if (had) setPlaybackSession();
+}
+
+function micTick() {
+  if (!mic.listening || !mic.analyser || !mic.detector) return;
+  if (!audioCtx || audioCtx.state !== "running") {
+    ensureAudio();
+    return;
+  }
+  mic.analyser.getFloatFrequencyData(mic.spec);
+  mic.analyser.getFloatTimeDomainData(mic.wave);
+  const heard = mic.detector.frame(mic.spec, mic.wave, performance.now());
+  const bar = document.getElementById("prog");
+  if (bar) bar.style.transform = "scaleX(" + heard.meter.toFixed(3) + ")";
+  if (heard.fire) goSet();
+}
+
+function setAudioSession(type) {
+  try {
+    if (navigator.audioSession) navigator.audioSession.type = type;
   } catch (err) { /* older browsers have no audio session */ }
+}
+
+// Plays through the speaker even on silent. While the mic stream is open, iOS picks.
+function setPlaybackSession() {
+  setAudioSession(mic.stream || mic.opening ? "auto" : "playback");
 }
 
 function ensureAudio() {
@@ -2162,8 +2389,11 @@ function boot() {
   window.addEventListener("popstate", () => {
     const next = parseHash();
     if (state.run && state.route.name === "run" && next.name !== "run" && !state.run.paused) {
-      state.run.remaining = remainingSec();
-      state.run.paused = true;
+      // A set waiting for GO has no clock running, so it just stays waiting.
+      if (!state.run.ready) {
+        state.run.remaining = remainingSec();
+        state.run.paused = true;
+      }
       saveRun();
       releaseHold();
     }
@@ -2177,6 +2407,7 @@ function boot() {
     if (state.route.name === "run") render();
   });
   document.addEventListener("visibilitychange", () => {
+    if (document.hidden) deafen();
     if (document.hidden || !state.run) return;
     holdAwake(false);
     if (window.speechSynthesis && speechSynthesis.paused) {

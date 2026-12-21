@@ -7,6 +7,7 @@ An interval timer for the gym, built for a phone propped on the floor: Tabata, H
 - **Build workouts** from rounds of work and rest intervals, with repeats, cycles, a prepare countdown, rest between cycles and a cooldown. Drag intervals by their handle to reorder them; type a repeat count or step it.
 - **Run them from across the room.** The clock fills the screen, each interval is a flat field of color (work, rest, prepare, cooldown), and round and cycle counts sit underneath. Previous, pause and next live in one big bar at thumb height. Landscape gets its own layout.
 - **A voice coach.** Nine recorded voices call the round and the interval, with a bell, a beep, a 3-2-1 countdown and a halfway cue.
+- **Start a set by voice.** For timed sets under a bar (squats, presses), a workout can hold each work interval until you shout GO, then start the clock with a beep. It listens on the phone and never records: a noise floor learned per frequency band subtracts steady gym noise, and only a loud, voiced sound as long as a word counts, so dropped plates don't. Tapping the screen works too.
 - **The screen stays awake** for the whole workout, paused or not.
 - **Share by link or QR code.** A workout packs into a short link (Tabata is 28 characters) shown as a QR code. Import by scanning it with the camera, from a photo or screenshot, or by pasting the link.
 - **Swipe a workout** left to delete it (with undo) or right to edit it.
@@ -27,6 +28,7 @@ wrangler deploy  # to your own Cloudflare account
 | Path | What |
 |---|---|
 | `public/engine.js` | Workout model, expansion into timed phases, formatting, the share-link codec. No DOM, so it also runs in Node. |
+| `public/listen.js` | Hears a shouted GO: per-band noise floors, a loudness margin and a pitch check, no word recognition. No DOM, so it also runs in Node. |
 | `public/app.js` | Views, routing, the run loop, audio cues, screen wake lock, swipe and drag gestures, QR scanning. |
 | `public/app.css` | The design system: Geist Mono, a 4px grid, 1px rules, square corners. |
 | `public/voices/`, `public/sfx/` | Recorded cues. |
@@ -36,7 +38,7 @@ wrangler deploy  # to your own Cloudflare account
 
 ## Share links
 
-A link is `#w=` followed by the workout packed into bytes and base64url encoded. One version byte comes first. The color is a palette index, a flags byte holds the special-phase sounds, and times and counts are varints. Common interval names ("Work", "Rest", "Burpees", …) become one-byte codes. The palette, sound and name lists are append-only, since links store positions in them. Older JSON links still import.
+A link is `#w=` followed by the workout packed into bytes and base64url encoded. One version byte comes first. The color is a palette index, a flags byte holds the special-phase sounds and the voice-start switch, and times and counts are varints. Common interval names ("Work", "Rest", "Burpees", …) become one-byte codes. The palette, sound and name lists are append-only, since links store positions in them. Older JSON links still import.
 
 ## Credits
 
