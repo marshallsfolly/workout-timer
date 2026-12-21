@@ -32,6 +32,7 @@ wrangler deploy  # to your own Cloudflare account
 | `public/voices/`, `public/sfx/` | Recorded cues. |
 | `tools/voice_gen.mjs` | Records missing voice lines with ElevenLabs through fal (needs `FAL_KEY`). |
 | `tools/vendor.sh` | Copies the pinned QR libraries from the flake into `public/vendor/`. |
+| `tools/demo/` | Records the vertical demo video: Playwright drives the app on a fake clock, Pillow lays out the frames, ffmpeg adds the app's own cues as the soundtrack. |
 
 ## Share links
 

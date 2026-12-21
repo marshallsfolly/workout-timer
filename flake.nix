@@ -14,8 +14,9 @@
             wrangler
             nodejs_22
             cacert
-            # Font tools: subset Geist Mono into public/fonts/geist-mono.woff2.
-            (python3.withPackages (ps: [ ps.fonttools ps.brotli ]))
+            # Font tools (subset Geist Mono into public/fonts), and the demo video
+            # (tools/demo: Playwright drives the app, Pillow lays out the frames).
+            (python3.withPackages (ps: [ ps.fonttools ps.brotli ps.playwright ps.pillow ]))
             # Voice recording (tools/voice_gen.mjs) needs FAL_KEY; sops reads it from an encrypted file.
             sops
             ffmpeg-headless
@@ -24,6 +25,8 @@
           shellHook = ''
             export SSL_CERT_FILE=''${SSL_CERT_FILE:-/etc/ssl/certs/ca-certificates.crt}
             export GEIST_FONT_DIR=${pkgs.geist-font}/share/fonts
+            export PLAYWRIGHT_BROWSERS_PATH=${pkgs.playwright-driver.browsers-chromium}
+            export PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=true
             # Browser libraries vendored into public/vendor (see tools/vendor.sh).
             export QRCODE_GENERATOR_TGZ=${pkgs.fetchurl {
               url = "https://registry.npmjs.org/qrcode-generator/-/qrcode-generator-1.4.4.tgz";
