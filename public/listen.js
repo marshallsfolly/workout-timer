@@ -2,140 +2,275 @@
   if (typeof module === "object" && module.exports) module.exports = factory();
   else root.GoListener = factory();
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
-  /* Hears a shouted "GO" (or "START", "UP", any loud word) from under the bar. It does not
-     recognise words: it listens for a short, loud, voiced sound that stands out from the room.
+  /* Hears a shouted "GO" from under the bar, entirely on the phone, in two steps.
 
-     Each analysis frame (an FFT spectrum plus the raw samples):
-     1. Twelve log-spaced bands from 200 Hz to 4 kHz, where a voice's formants sit.
-     2. A noise floor per band, in dB, that falls fast and rises slowly. Steady gym noise
-        (music, fans, treadmills, chatter) is learned and subtracted per band, like a
-        spectral noise gate, so only what rises above the room counts.
-     3. Loudness: how far the six loudest bands stand above their floors. A voice lifts
-        many bands at once; a ringing plate or a beep lifts one or two.
-     4. Voicing: the strongest normalized autocorrelation peak at a pitch between 70 and
-        700 Hz. Voices are periodic; plate drops, claps and bar rattles are not.
-     A frame is hot when it is both loud and voiced. A run of hot frames as long as a short
-     word fires; a bang is over before that. */
+     1. Clean the sound (spectral subtraction).
+        The mic signal is brought down to about 16 kHz, then cut into 32 ms frames every
+        16 ms, each windowed and taken through an FFT. For every frequency, the gym's noise
+        is estimated as the quietest that frequency has been over the last 1.5 seconds
+        (minimum statistics): music, fans and chatter all set it. That noise is subtracted
+        from each frequency, and everything outside the human voice band, 250 Hz to 3.5 kHz,
+        is dropped. An inverse FFT and overlap-add turn the frames back into a clean signal.
 
-  const BANDS = 12;
-  const LOW_HZ = 200;
-  const HIGH_HZ = 4000;
-  const TOP = 6;          // bands that count toward loudness
-  const LOUD_DB = 12;     // the top bands must stand this far above the room
-  const VOICED = 0.5;     // autocorrelation peak that counts as a voice
-  const HOLD_MS = 140;    // hot this long: a word, not a bang
-  const GAP_MS = 80;      // one weak frame inside a word is forgiven
-  const WARM_MS = 400;    // learn the room before listening
-  const FALL_MS = 100;    // the floor follows quieter sound this fast
-  const RISE_MS = 1500;   // and louder sound this slowly
-  const PITCH_LO = 70;
-  const PITCH_HI = 700;
+     2. Read the clean signal.
+        A shout is a burst of energy that is voiced (periodic, with a pitch of 70-700 Hz)
+        and as long as one word. It must stand 8 dB above the 300 ms before it, so talking
+        and music that run into it don't count, then fall away; and be one syllable, so
+        "let's go" and sentences don't. A struck plate is set apart from a voice by being
+        nearly a pure tone and loudest the instant it starts. A sound already going that
+        suddenly jumps well above itself is a new word on top of it, judged on its own.
+        It fires once the word has ended, and reports when the word began.
 
-  function create(sampleRate, fftSize) {
-    const binHz = sampleRate / fftSize;
-    const ranges = [];
-    for (let b = 0; b < BANDS; b++) {
-      const lo = LOW_HZ * Math.pow(HIGH_HZ / LOW_HZ, b / BANDS);
-      const hi = LOW_HZ * Math.pow(HIGH_HZ / LOW_HZ, (b + 1) / BANDS);
-      const from = Math.max(1, Math.round(lo / binHz));
-      ranges.push([from, Math.max(from + 1, Math.round(hi / binHz))]);
-    }
-    // Pitch is found on a copy brought down to about 12 kHz: plenty for 70-700 Hz.
-    const step = Math.max(1, Math.round(sampleRate / 12000));
-    const rate = sampleRate / step;
-    const maxLag = Math.ceil(rate / PITCH_LO);
-    const minLag = Math.floor(rate / PITCH_HI);
-    const level = new Float64Array(BANDS);
-    const excess = new Float64Array(BANDS);
-    let floor = null;
-    let down = null;
-    let start = -1;
-    let last = -1;
-    let hotSince = -1;
-    let lastHot = -1;
+     Feed it the mic's raw samples, in any chunk size, as they arrive (listen-worklet.js
+     does this in the app). Tuned against tools/listen-bench: nine voices saying GO and
+     START over a quiet room, fans, chatter, music with vocals and clanging plates. */
 
-    function voicing(wave) {
-      const n = Math.floor(wave.length / step);
-      if (!down || down.length !== n) down = new Float64Array(n);
-      // Average each step of samples, then a DC blocker that also drops rumble under ~100 Hz.
-      let prevIn = 0;
-      let prevOut = 0;
-      for (let i = 0; i < n; i++) {
-        let s = 0;
-        for (let j = 0; j < step; j++) s += wave[i * step + j];
-        s /= step;
-        prevOut = s - prevIn + 0.95 * prevOut;
-        prevIn = s;
-        down[i] = prevOut;
+  const TARGET_RATE = 16000;
+  const N = 512;                 // FFT frame: 32 ms
+  const H = N / 2;               // hop: 16 ms
+  const VOICE_LO_HZ = 250;
+  const VOICE_HI_HZ = 3500;
+  const OVERSUB = 2;             // subtract this many times the noise estimate
+  const GAIN_FLOOR = 0.1;        // never cut a frequency by more than 20 dB
+  const NOISE_BIAS = 2.5;        // the minimum of a noisy spectrum sits below its mean
+  const MIN_BLOCK = 16;          // hops per minimum-statistics block (256 ms)
+  const MIN_BLOCKS = 6;          // blocks remembered (1.5 s)
+
+  const SPEECH_DB = 10;          // clean-signal energy above its own floor that counts as speech
+  const PEAK_DB = 12;            // a word must reach this far above the floor
+  const STAND_DB = 8;            // and this far above the 300 ms before it
+  const END_DB = 15;             // it has ended once it falls this far below its peak
+  const BACK_TO_DB = 3;          // or back to within this of what came before it
+  const VOICED = 0.5;            // autocorrelation peak that counts as a voice
+  const PRE_MS = 300;
+  const POST_MS = 128;
+  const MIN_VOICED_MS = 60;
+  const MAX_VOICED_MS = 1000;
+  const MAX_WORD_MS = 1300;
+  const RISE_MS = 200;
+  const DIP_DB = 10;             // a fall this deep, then a rise, is a second syllable
+  const SYL_GAP_MS = 64;         // if the fall lasts this long
+  const RING_TROUGH = -0.85;     // autocorrelation this close to a sine's -1: a pure tone
+  const RING_RISE_MS = 32;       // and loudest this soon after starting: a strike
+  const FLOOR_HOPS = 125;        // the clean signal's floor: quiet end of the last 2 s
+  const WARM_MS = 800;
+
+  function fft(re, im, inverse) {
+    const n = re.length;
+    for (let i = 1, j = 0; i < n; i++) {
+      let bit = n >> 1;
+      for (; j & bit; bit >>= 1) j ^= bit;
+      j ^= bit;
+      if (i < j) {
+        let t = re[i]; re[i] = re[j]; re[j] = t;
+        t = im[i]; im[i] = im[j]; im[j] = t;
       }
-      // Normalized autocorrelation. A real pitch peak comes after the curve first dips
-      // below zero; low rumble stays positive and never gets a peak.
-      let dipped = false;
-      let best = 0;
-      const limit = Math.min(maxLag, Math.floor(n / 2));
-      for (let lag = 1; lag <= limit; lag++) {
-        let xy = 0;
-        let xx = 0;
-        let yy = 0;
-        for (let i = 0; i + lag < n; i++) {
-          const a = down[i];
-          const b = down[i + lag];
-          xy += a * b;
-          xx += a * a;
-          yy += b * b;
+    }
+    for (let len = 2; len <= n; len <<= 1) {
+      const ang = (inverse ? 2 : -2) * Math.PI / len;
+      const wr = Math.cos(ang), wi = Math.sin(ang);
+      for (let i = 0; i < n; i += len) {
+        let cr = 1, ci = 0;
+        for (let k = 0; k < len / 2; k++) {
+          const a = i + k, b = a + len / 2;
+          const tr = re[b] * cr - im[b] * ci;
+          const ti = re[b] * ci + im[b] * cr;
+          re[b] = re[a] - tr; im[b] = im[a] - ti;
+          re[a] += tr; im[a] += ti;
+          const nr = cr * wr - ci * wi;
+          ci = cr * wi + ci * wr; cr = nr;
         }
-        const r = xy / Math.sqrt(xx * yy + 1e-20);
+      }
+    }
+  }
+
+  // onHop, optional: called with each 16 ms hop's reading, for the test bench.
+  function create(sampleRate, onHop) {
+    // --- down to ~16 kHz: a windowed-sinc low-pass, computed only for the kept samples ---
+    const D = Math.max(1, Math.round(sampleRate / TARGET_RATE));
+    const rate = sampleRate / D;
+    const TAPS = 63;
+    const fc = Math.min(7000, 0.45 * rate) / sampleRate;
+    const taps = new Float64Array(TAPS);
+    let tapSum = 0;
+    for (let j = 0; j < TAPS; j++) {
+      const m = j - (TAPS - 1) / 2;
+      const sinc = m === 0 ? 2 * fc : Math.sin(2 * Math.PI * fc * m) / (Math.PI * m);
+      taps[j] = sinc * (0.54 - 0.46 * Math.cos(2 * Math.PI * j / (TAPS - 1)));
+      tapSum += taps[j];
+    }
+    for (let j = 0; j < TAPS; j++) taps[j] /= tapSum;
+    const ring = new Float64Array(TAPS);
+    let ringPos = 0;
+    let phase = 0;
+
+    // --- STFT state ---
+    const win = Float64Array.from({ length: N }, (_, n) => Math.sin(Math.PI * (n + 0.5) / N));   // sine window: analysis x synthesis sums to 1 at 50% overlap
+    const frame = new Float64Array(N);
+    const incoming = new Float64Array(H);           // new samples since the last hop
+    let fresh = 0;
+    const re = new Float64Array(N), im = new Float64Array(N);
+    const ola = new Float64Array(N);
+    const bins = N / 2 + 1;
+    const lo = Math.ceil(VOICE_LO_HZ * N / rate), hi = Math.floor(VOICE_HI_HZ * N / rate);
+    const smooth = new Float64Array(bins);
+    const blockMin = new Float64Array(bins).fill(Infinity);
+    const mins = [];                                // past blocks' minima
+    let blockHops = 0;
+    let hops = 0;
+
+    // --- reading state ---
+    const clean = new Float64Array(640);            // the last 40 ms of clean signal, for pitch
+    const energies = [];                            // recent hops: { t, e }
+    const floorHist = [];
+    let floor = -120;
+    let word = null;
+    let lastMeter = 0;
+
+    function voicing() {
+      const n = clean.length;
+      const minLag = Math.floor(rate / 700), maxLag = Math.min(Math.ceil(rate / 70), n - 160);
+      let dipped = false, best = 0, trough = 0;
+      for (let lag = 1; lag <= maxLag; lag++) {
+        let xy = 0, xx = 0, yy = 0;
+        for (let i = 0; i + lag < n; i++) {
+          const a = clean[i], b = clean[i + lag];
+          xy += a * b; xx += a * a; yy += b * b;
+        }
+        const r = xy / Math.sqrt(xx * yy + 1e-30);
+        trough = Math.min(trough, r);
         if (!dipped) {
           if (r < 0) dipped = true;
           continue;
         }
         if (lag >= minLag && r > best) best = r;
       }
-      return best;
+      return { best, trough };
     }
 
-    // spec: dB per FFT bin (AnalyserNode.getFloatFrequencyData); wave: time samples; now: ms.
-    function frame(spec, wave, now) {
-      if (start < 0) start = now;
-      const dt = last < 0 ? 0 : Math.min(200, Math.max(0, now - last));
-      last = now;
-      for (let b = 0; b < BANDS; b++) {
-        const [from, to] = ranges[b];
-        let p = 0;
-        for (let k = from; k < to && k < spec.length; k++) {
-          const db = spec[k];
-          if (db > -200) p += Math.pow(10, db / 10);
-        }
-        level[b] = 10 * Math.log10(p / (to - from) + 1e-20);
+    // One hop: FFT, subtract the noise, keep the voice band, inverse FFT, read.
+    function hop(out) {
+      for (let n = 0; n < N; n++) { re[n] = frame[n] * win[n]; im[n] = 0; }
+      fft(re, im, false);
+      for (let k = 0; k < bins; k++) {
+        const p = re[k] * re[k] + im[k] * im[k];
+        smooth[k] = hops ? 0.7 * smooth[k] + 0.3 * p : p;
+        if (smooth[k] < blockMin[k]) blockMin[k] = smooth[k];
+        let m = blockMin[k];
+        for (const b of mins) if (b[k] < m) m = b[k];
+        const noise = NOISE_BIAS * m;
+        const g = k < lo || k > hi ? 0 : Math.sqrt(Math.max(GAIN_FLOOR * GAIN_FLOOR, 1 - OVERSUB * noise / (p + 1e-30)));
+        re[k] *= g; im[k] *= g;
+        if (k > 0 && k < N / 2) { re[N - k] *= g; im[N - k] *= g; }
       }
-      const warm = now - start < WARM_MS;
-      if (!floor) floor = Float64Array.from(level);
-      for (let b = 0; b < BANDS; b++) excess[b] = Math.max(0, level[b] - floor[b]);
-      const top = Array.from(excess).sort((x, y) => y - x).slice(0, TOP);
-      const loud = top.reduce((n, x) => n + x, 0) / TOP;
-      const voiced = !warm && loud >= LOUD_DB ? voicing(wave) : 0;
-      const hot = !warm && loud >= LOUD_DB && voiced >= VOICED;
-      // Learn the room, but never from the shout itself.
-      if (!hot) {
-        for (let b = 0; b < BANDS; b++) {
-          const d = level[b] - floor[b];
-          const ms = warm ? 80 : d < 0 ? FALL_MS : RISE_MS;
-          floor[b] += d * (1 - Math.exp(-dt / ms));
-        }
+      if (++blockHops >= MIN_BLOCK) {
+        mins.push(Float64Array.from(blockMin));
+        if (mins.length > MIN_BLOCKS) mins.shift();
+        blockMin.fill(Infinity);
+        blockHops = 0;
       }
-      let fire = false;
-      if (hot) {
-        if (hotSince < 0) hotSince = now;
-        lastHot = now;
-        fire = now - hotSince >= HOLD_MS;
-      } else if (hotSince >= 0 && now - lastHot > GAP_MS) {
-        hotSince = -1;
+      fft(re, im, true);
+      for (let n = 0; n < N; n++) ola[n] += (re[n] / N) * win[n];
+      // The first H samples are now complete: that's this hop's clean signal.
+      clean.copyWithin(0, H);
+      let energy = 0;
+      for (let n = 0; n < H; n++) {
+        clean[clean.length - H + n] = ola[n];
+        energy += ola[n] * ola[n];
       }
-      return { loud, voiced, hot, fire, warm, meter: Math.min(1, loud / LOUD_DB) };
+      ola.copyWithin(0, H);
+      ola.fill(0, N - H);
+      hops++;
+      read(10 * Math.log10(energy / H + 1e-14), hops * H / rate * 1000, out);
     }
 
-    return { frame };
+    function read(e, t, out) {
+      energies.push({ t, e });
+      while (energies.length && energies[0].t < t - 600) energies.shift();
+      const warm = t < WARM_MS;
+      if (!word) {
+        floorHist.push(e);
+        if (floorHist.length > FLOOR_HOPS) floorHist.shift();
+        const sorted = floorHist.slice().sort((a, b) => a - b);
+        floor = sorted[Math.floor(0.25 * (sorted.length - 1))];
+      }
+      const above = e - floor;
+      lastMeter = Math.max(0, Math.min(1, above / PEAK_DB));
+      if (warm) return;
+      const v = above >= SPEECH_DB - 4 ? voicing() : { best: 0, trough: 0 };
+      const voiced = v.best >= VOICED;
+      if (typeof onHop === "function") onHop({ t, e, floor, above, voiced: v.best, inWord: !!word, peak: word ? word.peak - floor : 0 });
+
+      // A sound already going that suddenly jumps well above anything in it is a new word on top.
+      if (word && t - word.start > RISE_MS && e >= word.peak + STAND_DB && voiced) word = null;
+
+      if (!word) {
+        if (!(above >= SPEECH_DB && voiced)) return;
+        let start = t;
+        for (let i = energies.length - 2; i >= 0 && t - energies[i].t <= RISE_MS && energies[i].e - floor >= SPEECH_DB / 2; i--) start = energies[i].t;
+        let before = floor;
+        for (const h of energies) if (h.t < start && h.t >= start - PRE_MS) before = Math.max(before, h.e);
+        word = { start, before, peak: e, peakAt: t, voicedMs: 0, n: 0, trough: 0, lowSince: -1, dipFrom: -1, dipped: false, syllables: 1 };
+      }
+      const w = word;
+      if (e > w.peak) { w.peak = e; w.peakAt = t; }
+      const low = e < Math.max(w.peak - END_DB, w.before + BACK_TO_DB, floor + SPEECH_DB / 2);
+      if (!low) {
+        // A second syllable needs a real break first: a consonant's closure is shorter.
+        if (w.lowSince >= 0) {
+          if (t - w.lowSince >= SYL_GAP_MS) w.dipped = true;
+          w.lowSince = -1;
+        }
+        if (w.dipped && e >= w.peak - DIP_DB / 2) { w.syllables++; w.dipped = false; w.dipFrom = -1; }
+        else if (e < w.peak - DIP_DB) {
+          if (w.dipFrom < 0) w.dipFrom = t;
+          else if (t - w.dipFrom >= SYL_GAP_MS) w.dipped = true;
+        } else w.dipFrom = -1;
+        if (voiced) { w.voicedMs += H / rate * 1000; w.n++; w.trough += v.trough; }
+      } else {
+        if (w.lowSince < 0) w.lowSince = t;
+        if (t - w.lowSince >= POST_MS) {
+          const trough = w.n ? w.trough / w.n : 0;
+          const rise = w.peakAt - w.start;
+          const ringing = trough < RING_TROUGH && rise <= RING_RISE_MS;
+          const ok = w.syllables === 1
+            && w.voicedMs >= MIN_VOICED_MS && w.voicedMs <= MAX_VOICED_MS
+            && w.peak - floor >= PEAK_DB
+            && w.peak - w.before >= STAND_DB
+            && !ringing;
+          out.word = { ok, syllables: w.syllables, voicedMs: w.voicedMs, peak: w.peak - floor, stand: w.peak - w.before, trough, rise, ringing, t };
+          if (ok) { out.fire = true; out.at = w.start; }
+          word = null;
+          return;
+        }
+      }
+      if (t - w.start > MAX_WORD_MS) word = null;
+    }
+
+    // Feed mic samples as they arrive, in any chunk size. Times are ms of audio fed so far.
+    function push(chunk) {
+      const out = { fire: false, at: 0, word: null, meter: 0 };
+      for (let i = 0; i < chunk.length; i++) {
+        ring[ringPos] = chunk[i];
+        ringPos = (ringPos + 1) % TAPS;
+        if (++phase < D) continue;
+        phase = 0;
+        let s = 0;
+        for (let j = 0; j < TAPS; j++) s += taps[j] * ring[(ringPos + j) % TAPS];
+        incoming[fresh++] = s;
+        if (fresh === H) {
+          fresh = 0;
+          frame.copyWithin(0, H);
+          frame.set(incoming, N - H);
+          hop(out);
+        }
+      }
+      out.meter = lastMeter;
+      return out;
+    }
+
+    return { push, rate };
   }
 
-  return { create, LOUD_DB, VOICED, HOLD_MS };
+  return { create, PEAK_DB };
 });

@@ -58,10 +58,11 @@ let landMode = false;
 // again whenever the address changes or the mic has sat closed for a while. So it opens once,
 // on the run screen, and its track is switched on only while a set waits for GO.
 const mic = {
-  stream: null, track: null, source: null, analyser: null, detector: null, spec: null, wave: null,
-  opening: false, denied: false, listening: false, timer: 0, token: 0,
+  stream: null, track: null, source: null, tap: null, sink: null, detector: null,
+  opening: false, denied: false, listening: false, token: 0, fedMs: 0,
   quietSince: 0, busySince: 0, retryAt: 0,
 };
+let tapContext = null; // the audio context the mic tap's worklet module is loaded into
 
 function load() {
   state.workouts = readJSON(WORK_KEY, null);
@@ -1837,15 +1838,19 @@ function readyClock(phase) {
   return mic.denied ? E.fmtClock(phase.seconds) : "SAY GO";
 }
 
-function goSet() {
+// startedAt: when a heard GO began. The detector fires just after the word ends, so the
+// set is counted from the word itself (never more than 2 s back).
+function goSet(startedAt) {
   const run = state.run;
   const phase = currentPhase();
   if (!run || !run.ready || !phase) return;
   deafen();
+  const now = Date.now();
+  const t0 = startedAt ? Math.min(now, Math.max(now - 2000, startedAt)) : now;
   run.ready = false;
   run.paused = false;
   run.remaining = phase.seconds;
-  run.endsAt = Date.now() + phase.seconds * 1000;
+  run.endsAt = t0 + phase.seconds * 1000;
   run.lastSec = null;
   run.halfwaySaid = false;
   saveRun();
@@ -1901,7 +1906,10 @@ function syncMic() {
     if (mic.listening) deafen();
     return;
   }
-  if (mic.listening) return;
+  if (mic.listening) {
+    if (audioCtx && audioCtx.state !== "running") ensureAudio();
+    return;
+  }
   const now = Date.now();
   if (coachTalking()) mic.quietSince = 0;
   else if (!mic.quietSince) mic.quietSince = now;
@@ -1928,23 +1936,36 @@ async function openMic() {
     stream.getTracks().forEach((t) => t.stop());
     return;
   }
-  mic.opening = false;
   ensureAudio();
   const track = stream.getAudioTracks()[0];
-  if (!audioCtx || !track) return micFailed(stream);
+  if (!audioCtx || !track || !audioCtx.audioWorklet || !window.AudioWorkletNode) return micFailed(stream);
   try {
+    // The tap hands the mic's samples over as they arrive, with no gaps, for the detector.
+    if (tapContext !== audioCtx) {
+      await audioCtx.audioWorklet.addModule("/listen-worklet.js?v=1");
+      tapContext = audioCtx;
+    }
+    if (token !== mic.token) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
     mic.source = audioCtx.createMediaStreamSource(stream);
-    mic.analyser = audioCtx.createAnalyser();
-    mic.analyser.fftSize = 2048;
-    mic.analyser.smoothingTimeConstant = 0;
-    mic.source.connect(mic.analyser);
+    mic.tap = new AudioWorkletNode(audioCtx, "mic-tap");
+    // A silent path to the output keeps the browser running the tap.
+    mic.sink = audioCtx.createGain();
+    mic.sink.gain.value = 0;
+    mic.source.connect(mic.tap);
+    mic.tap.connect(mic.sink);
+    mic.sink.connect(audioCtx.destination);
+    mic.tap.port.onmessage = (event) => hear(event.data);
   } catch (err) {
-    return micFailed(stream);
+    if (token === mic.token) micFailed(stream);
+    else stream.getTracks().forEach((t) => t.stop());
+    return;
   }
+  mic.opening = false;
   mic.stream = stream;
   mic.track = track;
-  mic.spec = new Float32Array(mic.analyser.frequencyBinCount);
-  mic.wave = new Float32Array(mic.analyser.fftSize);
   track.enabled = false;
   // iOS can end the stream (a call, the app sent to the background); open it again later.
   track.addEventListener("ended", () => {
@@ -1954,7 +1975,7 @@ async function openMic() {
   });
 }
 
-// No mic (refused, missing, or busy): this workout starts its sets with a tap.
+// No mic (refused, missing, busy, or no audio worklets): this workout starts its sets with a tap.
 function micFailed(stream) {
   if (stream) stream.getTracks().forEach((t) => t.stop());
   closeMic();
@@ -1963,17 +1984,30 @@ function micFailed(stream) {
 }
 
 function listen() {
-  if (!mic.track || !mic.analyser || !window.GoListener) return;
+  if (!mic.track || !mic.tap || !window.GoListener) return;
   mic.track.enabled = true;
   mic.listening = true;
-  mic.detector = window.GoListener.create(audioCtx.sampleRate, mic.analyser.fftSize);
-  clearInterval(mic.timer);
-  mic.timer = setInterval(micTick, 30);
+  mic.fedMs = 0;
+  mic.detector = window.GoListener.create(audioCtx.sampleRate);
+}
+
+// Each chunk of mic samples from the tap.
+function hear(samples) {
+  if (!mic.listening || !mic.detector) return;
+  // The timer started talking mid-listen (text-to-speech can start late): stop, and listen
+  // again from scratch once it has been quiet a moment, so the timer never hears itself.
+  if (coachTalking()) {
+    deafen();
+    return;
+  }
+  mic.fedMs += samples.length / audioCtx.sampleRate * 1000;
+  const heard = mic.detector.push(samples);
+  const bar = document.getElementById("prog");
+  if (bar) bar.style.transform = "scaleX(" + heard.meter.toFixed(3) + ")";
+  if (heard.fire) goSet(Date.now() - Math.max(0, mic.fedMs - heard.at));
 }
 
 function deafen() {
-  clearInterval(mic.timer);
-  mic.timer = 0;
   mic.listening = false;
   mic.detector = null;
   mic.quietSince = 0;
@@ -1987,32 +2021,14 @@ function closeMic() {
   mic.token++;
   mic.opening = false;
   deafen();
-  if (mic.source) {
-    try { mic.source.disconnect(); } catch (err) { /* already gone */ }
+  if (mic.tap) mic.tap.port.onmessage = null;
+  for (const node of [mic.source, mic.tap, mic.sink]) {
+    if (!node) continue;
+    try { node.disconnect(); } catch (err) { /* already gone */ }
   }
   if (mic.stream) mic.stream.getTracks().forEach((t) => t.stop());
-  mic.stream = mic.track = mic.source = mic.analyser = null;
+  mic.stream = mic.track = mic.source = mic.tap = mic.sink = null;
   if (had) setPlaybackSession();
-}
-
-function micTick() {
-  if (!mic.listening || !mic.analyser || !mic.detector) return;
-  // The timer started talking mid-listen (text-to-speech can start late): stop, and listen
-  // again from scratch once it has been quiet a moment, so the timer never hears itself.
-  if (coachTalking()) {
-    deafen();
-    return;
-  }
-  if (!audioCtx || audioCtx.state !== "running") {
-    ensureAudio();
-    return;
-  }
-  mic.analyser.getFloatFrequencyData(mic.spec);
-  mic.analyser.getFloatTimeDomainData(mic.wave);
-  const heard = mic.detector.frame(mic.spec, mic.wave, performance.now());
-  const bar = document.getElementById("prog");
-  if (bar) bar.style.transform = "scaleX(" + heard.meter.toFixed(3) + ")";
-  if (heard.fire) goSet();
 }
 
 function setAudioSession(type) {
