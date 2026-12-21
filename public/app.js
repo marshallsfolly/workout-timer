@@ -2163,6 +2163,8 @@ function announcementParts(run, phase) {
   if (lead && phase.reps > 1) parts.push("Round " + phase.rep);
   const name = phase.name;
   if (!(parts.length && /^round$/i.test(name))) parts.push(name);
+  // A set waiting for GO says so; the mic opens once the coach finishes.
+  if (run.ready && phase.go) parts.push("Say go when ready");
   return parts;
 }
 
